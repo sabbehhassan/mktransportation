@@ -66,7 +66,7 @@ app.get("/api/test", (req, res) => {
 });
 
 // ===============================
-// MYSQL CONNECTION TEST
+// POSTGRESQL CONNECTION TEST
 // ===============================
 app.get("/api/db-test", async (req, res) => {
   if (process.env.NODE_ENV === "production") {
@@ -83,13 +83,15 @@ app.get("/api/db-test", async (req, res) => {
       "refundable_receipt_settings",
       "refundable_receipt_events",
     ];
-    const [[databaseRow]] = await db.query("SELECT DATABASE() AS databaseName");
+    const { rows: databaseRows } = await db.query(
+      'SELECT current_database() AS "databaseName"',
+    );
     await db.query("SELECT 1");
-    const [tableRows] = await db.query(
-      `SELECT table_name AS tableName
+    const { rows: tableRows } = await db.query(
+      `SELECT table_name AS "tableName"
        FROM information_schema.tables
-       WHERE table_schema = DATABASE()
-         AND table_name IN (${requiredTables.map(() => "?").join(", ")})`,
+       WHERE table_schema = current_schema()
+         AND table_name IN ($1, $2, $3, $4, $5, $6, $7)`,
       requiredTables,
     );
     const existingTables = new Set(tableRows.map((row) => row.tableName));
@@ -99,12 +101,12 @@ app.get("/api/db-test", async (req, res) => {
 
     return res.status(missingTables.length ? 503 : 200).json({
       success: missingTables.length === 0,
-      database: databaseRow.databaseName,
+      database: databaseRows[0].databaseName,
       missingTables,
       requiredTables,
       message: missingTables.length
-        ? "MySQL is reachable, but required application tables are missing."
-        : "MySQL connection and required tables verified.",
+        ? "PostgreSQL is reachable, but required application tables are missing."
+        : "PostgreSQL connection and required tables verified.",
     });
   } catch (error) {
     console.error(
@@ -114,7 +116,7 @@ app.get("/api/db-test", async (req, res) => {
 
     return res.status(503).json({
       success: false,
-      message: "MySQL connection or database health check failed.",
+      message: "PostgreSQL connection or database health check failed.",
     });
   }
 });

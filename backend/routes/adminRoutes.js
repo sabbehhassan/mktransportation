@@ -85,7 +85,7 @@ router.get("/agreements", require("../middleware/adminAuth"), async (req, res) =
   try {
     const db = require("../db");
 
-    const [rows] = await db.query(`
+    const { rows } = await db.query(`
       SELECT
         a.id,
         a.tracking_id,
@@ -252,15 +252,15 @@ router.patch(
         }
       }
 
-      const connection = await db.getConnection();
+      const connection = await db.connect();
       try {
-        await connection.beginTransaction();
-        const [existing] = await connection.query(
-          "SELECT id, deposit_status FROM agreements WHERE id = ? FOR UPDATE",
+        await connection.query("BEGIN");
+        const existingResult = await connection.query(
+          "SELECT id, deposit_status FROM agreements WHERE id = $1 FOR UPDATE",
           [Number(id)],
         );
-        if (!existing.length) {
-          await connection.rollback();
+        if (!existingResult.rows.length) {
+          await connection.query("ROLLBACK");
           return res.status(404).json({
             success: false,
             message: "Carrier agreement not found.",
@@ -268,39 +268,39 @@ router.patch(
         }
 
         if (deposit_status === "verified") {
-          const [invoices] = await connection.query(
+          const invoiceResult = await connection.query(
             `SELECT id, status
              FROM invoices
-             WHERE id = ? AND agreement_id = ?
+             WHERE id = $1 AND agreement_id = $2
              FOR UPDATE`,
             [invoiceId, Number(id)],
           );
-          if (!invoices.length) {
-            await connection.rollback();
+          if (!invoiceResult.rows.length) {
+            await connection.query("ROLLBACK");
             return res.status(404).json({
               success: false,
               message: "Invoice not found for this carrier agreement.",
             });
           }
-          if (!["sent", "paid"].includes(invoices[0].status)) {
-            await connection.rollback();
+          if (!["sent", "paid"].includes(invoiceResult.rows[0].status)) {
+            await connection.query("ROLLBACK");
             return res.status(409).json({
               success: false,
               message: "Send the invoice successfully before verifying its deposit.",
             });
           }
 
-          const [activePayments] = await connection.query(
+          const activePaymentsResult = await connection.query(
             `SELECT id
              FROM deposit_payment_verifications
-             WHERE agreement_id = ? AND status = 'verified'
+             WHERE agreement_id = $1 AND status = 'verified'
              ORDER BY id DESC
              LIMIT 1
              FOR UPDATE`,
             [Number(id)],
           );
-          if (activePayments.length && !replaceExistingVerification) {
-            await connection.rollback();
+          if (activePaymentsResult.rows.length && !replaceExistingVerification) {
+            await connection.query("ROLLBACK");
             return res.status(409).json({
               success: false,
               message:
@@ -310,17 +310,18 @@ router.patch(
 
           await connection.query(
             `UPDATE deposit_payment_verifications
-             SET status = 'revoked', revoked_by = ?, revoked_at = NOW()
-             WHERE agreement_id = ? AND status = 'verified'`,
+             SET status = 'revoked', revoked_by = $1, revoked_at = NOW()
+             WHERE agreement_id = $2 AND status = 'verified'`,
             [req.admin?.email || "admin", Number(id)],
           );
           const amountReceived =
             Math.round(Number(payment.amountReceived) * 100) / 100;
-          const [inserted] = await connection.query(
+          const inserted = await connection.query(
             `INSERT INTO deposit_payment_verifications (
               agreement_id, amount_received, payment_method, payment_date,
               payment_reference, status, verified_by, verified_at
-            ) VALUES (?, ?, ?, ?, ?, 'verified', ?, NOW())`,
+            ) VALUES ($1, $2, $3, $4, $5, 'verified', $6, NOW())
+            RETURNING id`,
             [
               Number(id),
               amountReceived,
@@ -331,7 +332,7 @@ router.patch(
             ],
           );
           verifiedPayment = {
-            id: inserted.insertId,
+            id: inserted.rows[0].id,
             amount_received: amountReceived,
             payment_method: paymentMethod,
             payment_date: paymentDate,
@@ -340,21 +341,21 @@ router.patch(
         } else {
           await connection.query(
             `UPDATE deposit_payment_verifications
-             SET status = 'revoked', revoked_by = ?, revoked_at = NOW()
-             WHERE agreement_id = ? AND status = 'verified'`,
+             SET status = 'revoked', revoked_by = $1, revoked_at = NOW()
+             WHERE agreement_id = $2 AND status = 'verified'`,
             [req.admin?.email || "admin", Number(id)],
           );
         }
 
         await connection.query(
           `UPDATE agreements
-           SET deposit_status = ?, updated_at = NOW()
-           WHERE id = ?`,
+           SET deposit_status = $1, updated_at = NOW()
+           WHERE id = $2`,
           [deposit_status, Number(id)],
         );
-        await connection.commit();
+        await connection.query("COMMIT");
       } catch (error) {
-        await connection.rollback();
+        await connection.query("ROLLBACK");
         throw error;
       } finally {
         connection.release();
@@ -394,7 +395,7 @@ router.get(
     try {
       const db = require("../db");
 
-      const [rows] = await db.query(`
+      const { rows } = await db.query(`
         SELECT
           l.*,
           a.tracking_id AS carrier_tracking_id,
@@ -482,22 +483,22 @@ router.post(
       }
 
       // Verify that the agreement exists and the deposit is verified.
-      const [agreements] = await db.query(
+      const agreementResult = await db.query(
         `SELECT id, tracking_id, email, deposit_status
          FROM agreements
-         WHERE id = ?
+        WHERE id = $1
          LIMIT 1`,
         [Number(agreement_id)]
       );
 
-      if (agreements.length === 0) {
+      if (agreementResult.rows.length === 0) {
         return res.status(404).json({
           success: false,
           message: "Carrier agreement not found.",
         });
       }
 
-      const agreement = agreements[0];
+      const agreement = agreementResult.rows[0];
 
       if (
         String(agreement.deposit_status).toLowerCase() !== "verified"
@@ -510,16 +511,16 @@ router.post(
 
       // Different agreements can have the same carrier email.
 
-      const [activeLoads] = await db.query(
+      const activeLoadsResult = await db.query(
         `SELECT id
          FROM loads
-         WHERE agreement_id = ?
+        WHERE agreement_id = $1
            AND load_status IN ('assigned', 'picked_up', 'in_transit')
          LIMIT 1`,
         [Number(agreement_id)]
       );
 
-      if (activeLoads.length > 0) {
+      if (activeLoadsResult.rows.length > 0) {
         return res.status(409).json({
           success: false,
           message:
@@ -535,7 +536,7 @@ router.post(
         crypto.randomBytes(4).toString("hex").toUpperCase();
 
       // Insert load information into the existing loads table.
-      const [result] = await db.query(
+      const result = await db.query(
         `INSERT INTO loads (
           load_tracking_id,
           agreement_id,
@@ -568,10 +569,11 @@ router.post(
           load_details,
           load_status
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, 'assigned'
-        )`,
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+          $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+          $21, $22, $23, $24, $25, $26, $27, $28, $29, 'assigned'
+        )
+        RETURNING id`,
         [
           loadTrackingId,
           Number(agreement_id),
@@ -609,7 +611,7 @@ router.post(
         success: true,
         message: "Load assigned successfully.",
         load: {
-          id: result.insertId,
+          id: result.rows[0]?.id,
           load_tracking_id: loadTrackingId,
           agreement_id: Number(agreement_id),
           load_title: load_title.trim(),
@@ -619,7 +621,7 @@ router.post(
     } catch (error) {
       console.error("Admin load assignment error:", error.message);
 
-      if (error.code === "ER_DUP_ENTRY") {
+      if (error.code === "23505") {
         return res.status(409).json({
           success: false,
           message: "Tracking ID conflict. Please try again.",

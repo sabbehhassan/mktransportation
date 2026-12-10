@@ -2,7 +2,9 @@
 
 Invoice payment destinations are entered by an authenticated admin for each invoice. They are validated by the backend, saved with that invoice, included in its PDF, and are not read from payment-account environment variables.
 
-The backend uses Hostinger Business Email SMTP settings in `backend/.env` for all outgoing mail:
+The backend uses environment variables in `backend/.env` for local development and Vercel environment settings in deployment. Database access uses a Supabase PostgreSQL session-pooler URL in `DATABASE_URL`; keep it server-side and never add it to frontend configuration. The backend enforces TLS and uses a small reusable pool suitable for Vercel functions.
+
+Outgoing mail uses these Hostinger Business Email SMTP settings:
 
 - `SMTP_HOST`
 - `SMTP_PORT`
@@ -17,9 +19,11 @@ The invoice APIs remain protected by admin authentication. Do not place SMTP cre
 
 ## Refundable deposit receipts
 
-Apply the SQL migrations in order (`001_add_invoice_support.sql`, then
-`002_add_refundable_receipts.sql`) to the configured MySQL database before
-starting the updated backend. The second migration adds an audited deposit
+The PostgreSQL migrations are retained as schema references and are safe to
+apply to an existing schema: they use `IF NOT EXISTS` and do not drop or rename
+tables. Apply only if the corresponding columns, indexes, or triggers are not
+already present in Supabase. Run `001_add_invoice_support.sql`, then
+`002_add_refundable_receipts.sql`. The second migration adds an audited deposit
 verification record, private receipt settings, one receipt per invoice, and
 receipt delivery history without removing existing invoice or agreement data.
 

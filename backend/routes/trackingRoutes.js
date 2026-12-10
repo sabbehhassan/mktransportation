@@ -18,7 +18,7 @@ router.get("/:trackingId", async (req, res) => {
     }
 
     // Find agreement using tracking ID only
-    const [agreements] = await db.execute(
+    const agreementResult = await db.query(
       `SELECT
         id,
         tracking_id,
@@ -32,19 +32,19 @@ router.get("/:trackingId", async (req, res) => {
         deposit_status,
         created_at
        FROM agreements
-       WHERE tracking_id = ?
+      WHERE tracking_id = $1
        LIMIT 1`,
       [trackingId]
     );
 
-    if (!agreements.length) {
+    if (!agreementResult.rows.length) {
       return res.status(404).json({
         success: false,
         message: "No agreement was found with this Tracking ID.",
       });
     }
 
-    const agreement = agreements[0];
+    const agreement = agreementResult.rows[0];
 
     if (String(agreement.deposit_status || "").toLowerCase() !== "verified") {
       return res.status(403).json({
@@ -54,7 +54,7 @@ router.get("/:trackingId", async (req, res) => {
     }
 
     // Find a load linked to this exact agreement record
-    const [loads] = await db.execute(
+    const loadResult = await db.query(
       `SELECT
         load_tracking_id,
         load_title,
@@ -86,7 +86,7 @@ router.get("/:trackingId", async (req, res) => {
         assigned_at,
         updated_at
        FROM loads
-       WHERE agreement_id = ?
+      WHERE agreement_id = $1
        ORDER BY assigned_at DESC, id DESC
        LIMIT 1`,
       [agreement.id]
@@ -94,7 +94,7 @@ router.get("/:trackingId", async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: loads.length
+      message: loadResult.rows.length
         ? "Verified agreement and load details retrieved successfully."
         : "Your agreement is verified, but a load has not been assigned yet.",
       agreement: {
@@ -108,7 +108,7 @@ router.get("/:trackingId", async (req, res) => {
         deposit_status: agreement.deposit_status,
         created_at: agreement.created_at,
       },
-      load: loads[0] || null,
+      load: loadResult.rows[0] || null,
     });
   } catch (error) {
     console.error("TRACKING LOOKUP ERROR:", error.message);

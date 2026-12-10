@@ -8,22 +8,34 @@ async function generateCarrierFormPDF(formData) {
 
   try {
     const puppeteerCore = await import("puppeteer-core");
-    // ==========================================
-    // Launch Browser
-    // ==========================================
     if (process.env.NODE_ENV === "production") {
       const chromium = (await import("@sparticuz/chromium")).default;
       const executablePath = await chromium.executablePath();
-
       browser = await puppeteerCore.launch({
         args: chromium.args,
         executablePath,
         headless: chromium.headless,
       });
     } else {
-      const puppeteer = (await import("puppeteer")).default;
-
-      browser = await puppeteer.launch({
+      const chromePaths = [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+        path.join(
+          process.env.LOCALAPPDATA || "",
+          "Google",
+          "Chrome",
+          "Application",
+          "chrome.exe",
+        ),
+      ];
+      const chromePath = chromePaths.find((candidate) => fs.existsSync(candidate));
+      if (!chromePath) {
+        throw new Error(
+          "Google Chrome was not found. Install Chrome or configure its executable path.",
+        );
+      }
+      browser = await puppeteerCore.launch({
+        executablePath: chromePath,
         headless: true,
         args: [
           "--no-sandbox",

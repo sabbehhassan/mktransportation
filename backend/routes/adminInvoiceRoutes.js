@@ -18,7 +18,7 @@ const getAgreementId = (value) => {
 };
 
 const getAgreement = async (id) => {
-  const [rows] = await db.query(
+  const { rows } = await db.query(
     `SELECT id, tracking_id, agreement_type, selected_dispatch, carrier_name,
             company_name, mc_dot, phone, carrier_type, email, selected_services,
             payment_terms_method, print_name, deposit_status,
@@ -28,22 +28,28 @@ const getAgreement = async (id) => {
               WHERE p.agreement_id = agreements.id AND p.status = 'verified'
               ORDER BY p.id DESC LIMIT 1
             ) AS deposit_payment_id
-     FROM agreements WHERE id = ? LIMIT 1`,
+    FROM agreements WHERE id = $1 LIMIT 1`,
     [id],
   );
   return rows[0] || null;
 };
 
 const getInvoice = async (id) => {
-  const [rows] = await db.query(
+  const { rows } = await db.query(
     `SELECT id, agreement_id, tracking_id, invoice_number, status,
             invoice_data, sent_at, created_at, updated_at
-     FROM invoices WHERE id = ? LIMIT 1`,
+    FROM invoices WHERE id = $1 LIMIT 1`,
     [id],
   );
   if (!rows.length) return null;
   try {
-    return { ...rows[0], invoice_data: JSON.parse(rows[0].invoice_data) };
+    return {
+      ...rows[0],
+      invoice_data:
+        typeof rows[0].invoice_data === "string"
+          ? JSON.parse(rows[0].invoice_data)
+          : rows[0].invoice_data,
+    };
   } catch {
     throw new Error("The stored invoice data is invalid.");
   }
@@ -95,19 +101,22 @@ router.get("/agreements/:agreementId", async (req, res) => {
       return res.status(404).json({ success: false, message: "Carrier agreement not found." });
     }
 
-    const [existingInvoices] = await db.query(
+    const { rows: existingInvoices } = await db.query(
       `SELECT i.id, i.invoice_number, i.status, i.sent_at, i.created_at,
               i.invoice_data, r.id AS receipt_id,
               r.receipt_number, r.status AS receipt_status,
               r.email_sent_at AS receipt_sent_at
        FROM invoices i
        LEFT JOIN refundable_receipts r ON r.invoice_id = i.id
-       WHERE i.agreement_id = ? ORDER BY i.id DESC`,
+      WHERE i.agreement_id = $1 ORDER BY i.id DESC`,
       [agreementId],
     );
     for (const invoice of existingInvoices) {
       try {
-        invoice.invoice_data = JSON.parse(invoice.invoice_data);
+        invoice.invoice_data =
+          typeof invoice.invoice_data === "string"
+            ? JSON.parse(invoice.invoice_data)
+            : invoice.invoice_data;
       } catch {
         throw new Error("The stored invoice data is invalid.");
       }
@@ -173,36 +182,37 @@ router.post("/agreements/:agreementId", async (req, res) => {
     }
 
     invoice = buildInvoiceData(agreement, req.body || {}, createInvoiceNumber());
-    const connection = await db.getConnection();
+    const connection = await db.connect();
     try {
-      await connection.beginTransaction();
+      await connection.query("BEGIN");
       await connection.query(
-        "SELECT id FROM agreements WHERE id = ? FOR UPDATE",
+        "SELECT id FROM agreements WHERE id = $1 FOR UPDATE",
         [agreementId],
       );
-      const [activeInvoices] = await connection.query(
+      const activeInvoiceResult = await connection.query(
         `SELECT id FROM invoices
-         WHERE agreement_id = ? AND status IN ('pending', 'sent')
+        WHERE agreement_id = $1 AND status IN ('pending', 'sent')
          LIMIT 1`,
         [agreementId],
       );
-      if (activeInvoices.length) {
-        await connection.rollback();
+      if (activeInvoiceResult.rows.length) {
+        await connection.query("ROLLBACK");
         return res.status(409).json({
           success: false,
           message: "This agreement already has an unpaid invoice. Open its invoice history before creating another.",
         });
       }
-      const [result] = await connection.query(
+      const result = await connection.query(
         `INSERT INTO invoices (
           agreement_id, tracking_id, invoice_number, status, invoice_data, email_lock_at
-         ) VALUES (?, ?, ?, 'pending', ?, NOW())`,
+         ) VALUES ($1, $2, $3, 'pending', $4, NOW())
+         RETURNING id`,
         [agreementId, agreement.tracking_id, invoice.invoiceNumber, JSON.stringify(invoice)],
       );
-      insertedInvoiceId = result.insertId;
-      await connection.commit();
+      insertedInvoiceId = result.rows[0].id;
+      await connection.query("COMMIT");
     } catch (error) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       throw error;
     } finally {
       connection.release();
@@ -210,7 +220,7 @@ router.post("/agreements/:agreementId", async (req, res) => {
 
     await sendStoredInvoice(invoice);
     await db.query(
-      "UPDATE invoices SET status = 'sent', sent_at = NOW(), email_lock_at = NULL WHERE id = ?",
+      "UPDATE invoices SET status = 'sent', sent_at = NOW(), email_lock_at = NULL WHERE id = $1",
       [insertedInvoiceId],
     );
 
@@ -226,7 +236,7 @@ router.post("/agreements/:agreementId", async (req, res) => {
       },
     });
   } catch (error) {
-    if (error.code === "ER_DUP_ENTRY") {
+    if (error.code === "23505") {
       return res.status(409).json({
         success: false,
         message: "An invoice already exists for this agreement. Open its invoice history to view or resend it.",
@@ -236,7 +246,7 @@ router.post("/agreements/:agreementId", async (req, res) => {
     if (insertedInvoiceId) {
       try {
         await db.query(
-          "UPDATE invoices SET email_lock_at = NULL WHERE id = ?",
+          "UPDATE invoices SET email_lock_at = NULL WHERE id = $1",
           [insertedInvoiceId],
         );
       } catch (updateError) {
@@ -296,15 +306,15 @@ router.post("/:invoiceId/resend", async (req, res) => {
     if (!process.env.SMTP_USER || !process.env.SMTP_PASS || !process.env.EMAIL_FROM) {
       return res.status(503).json({ success: false, message: "Invoice email delivery is not configured." });
     }
-    const [claimed] = await db.query(
+    const claimed = await db.query(
       `UPDATE invoices
        SET email_lock_at = NOW()
-       WHERE id = ?
+       WHERE id = $1
          AND status IN ('pending', 'sent')
-         AND (email_lock_at IS NULL OR email_lock_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE))`,
+         AND (email_lock_at IS NULL OR email_lock_at < NOW() - INTERVAL '10 minutes')`,
       [invoiceId],
     );
-    if (!claimed.affectedRows) {
+    if (!claimed.rowCount) {
       return res.status(409).json({
         success: false,
         message: "This invoice is already being sent. Wait a few minutes before retrying.",
@@ -314,11 +324,11 @@ router.post("/:invoiceId/resend", async (req, res) => {
     try {
       await sendStoredInvoice(invoice.invoice_data);
     } catch (error) {
-      await db.query("UPDATE invoices SET email_lock_at = NULL WHERE id = ?", [invoiceId]);
+      await db.query("UPDATE invoices SET email_lock_at = NULL WHERE id = $1", [invoiceId]);
       throw error;
     }
     await db.query(
-      "UPDATE invoices SET status = 'sent', sent_at = NOW(), email_lock_at = NULL WHERE id = ?",
+      "UPDATE invoices SET status = 'sent', sent_at = NOW(), email_lock_at = NULL WHERE id = $1",
       [invoiceId],
     );
     return res.json({
@@ -342,12 +352,12 @@ router.patch("/:invoiceId/status", async (req, res) => {
     if (!invoiceId || !["paid", "cancelled"].includes(status)) {
       return res.status(400).json({ success: false, message: "Choose a valid invoice status." });
     }
-    const [result] = await db.query(
-      `UPDATE invoices SET status = ?
-       WHERE id = ? AND status IN ('pending', 'sent', 'paid')`,
+     const result = await db.query(
+      `UPDATE invoices SET status = $1
+       WHERE id = $2 AND status IN ('pending', 'sent', 'paid')`,
       [status, invoiceId],
     );
-    if (!result.affectedRows) {
+    if (!result.rowCount) {
       const invoice = await getInvoice(invoiceId);
       if (!invoice) {
         return res.status(404).json({ success: false, message: "Invoice not found." });

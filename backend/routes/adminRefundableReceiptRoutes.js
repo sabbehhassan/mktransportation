@@ -47,18 +47,18 @@ const parseReceipt = (row) => {
 };
 
 const getReceiptRow = async (invoiceId) => {
-  const [rows] = await db.query(
+  const { rows } = await db.query(
     `SELECT id, invoice_id, agreement_id, receipt_number, status,
             email_sent_to, email_sent_at, created_by_admin, created_at,
             updated_at, receipt_data
-     FROM refundable_receipts WHERE invoice_id = ? LIMIT 1`,
+    FROM refundable_receipts WHERE invoice_id = $1 LIMIT 1`,
     [invoiceId],
   );
   return rows[0] || null;
 };
 
 const getInvoiceAndAgreement = async (invoiceId) => {
-  const [rows] = await db.query(
+  const { rows } = await db.query(
     `SELECT i.id AS invoice_id, i.agreement_id, i.invoice_number,
             i.status AS invoice_status, i.invoice_data,
             a.id AS agreement_record_id, a.tracking_id, a.agreement_type,
@@ -66,19 +66,19 @@ const getInvoiceAndAgreement = async (invoiceId) => {
             a.deposit_status, a.carrier_type
      FROM invoices i
      JOIN agreements a ON a.id = i.agreement_id
-     WHERE i.id = ? LIMIT 1`,
+    WHERE i.id = $1 LIMIT 1`,
     [invoiceId],
   );
   return rows[0] || null;
 };
 
 const getVerifiedPayment = async (agreementId, verificationId = null) => {
-  const [rows] = await db.query(
+  const { rows } = await db.query(
     `SELECT id, amount_received, payment_method, payment_date,
             payment_reference, verified_by, verified_at
      FROM deposit_payment_verifications
-     WHERE agreement_id = ? AND status = 'verified'
-       ${verificationId ? "AND id = ?" : ""}
+    WHERE agreement_id = $1 AND status = 'verified'
+      ${verificationId ? "AND id = $2" : ""}
      ORDER BY id DESC LIMIT 1`,
     verificationId ? [agreementId, verificationId] : [agreementId],
   );
@@ -106,7 +106,7 @@ const addReceiptEvent = async (
   await connection.query(
     `INSERT INTO refundable_receipt_events
        (receipt_id, event_type, admin_email, detail)
-     VALUES (?, ?, ?, ?)`,
+    VALUES ($1, $2, $3, $4)`,
     [receiptId, eventType, adminEmail, detail],
   );
 };
@@ -216,12 +216,12 @@ router.get("/:invoiceId/receipt", async (req, res) => {
     if (!invoice) {
       return res.status(404).json({ success: false, message: "Invoice not found." });
     }
-    const [paymentHistory] = await db.query(
+    const { rows: paymentHistory } = await db.query(
       `SELECT id, amount_received, payment_method, payment_date,
               payment_reference, status, verified_by, verified_at,
               revoked_by, revoked_at
        FROM deposit_payment_verifications
-       WHERE agreement_id = ?
+      WHERE agreement_id = $1
        ORDER BY id DESC`,
       [invoice.agreement_id],
     );
@@ -231,13 +231,13 @@ router.get("/:invoiceId/receipt", async (req, res) => {
     const receipt = parseReceipt(row);
     const events = receipt
       ? (
-          await db.query(
+          (await db.query(
             `SELECT event_type, admin_email, detail, created_at
              FROM refundable_receipt_events
-             WHERE receipt_id = ? ORDER BY id DESC`,
+             WHERE receipt_id = $1 ORDER BY id DESC`,
             [receipt.id],
-          )
-        )[0]
+          )).rows
+        )
       : [];
     return res.json({
       success: true,
@@ -289,28 +289,28 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
       { required: true },
     );
     const settings = await getReceiptSettings();
-    connection = await db.getConnection();
-    await connection.beginTransaction();
+    connection = await db.connect();
+    await connection.query("BEGIN");
 
-    const [invoiceRows] = await connection.query(
+    const invoiceResult = await connection.query(
       `SELECT i.id AS invoice_id, i.agreement_id, i.invoice_number,
               i.status AS invoice_status, i.invoice_data,
               a.id AS agreement_record_id, a.tracking_id, a.agreement_type,
               a.carrier_name, a.company_name, a.email, a.phone, a.mc_dot,
               a.deposit_status, a.carrier_type
        FROM invoices i JOIN agreements a ON a.id = i.agreement_id
-       WHERE i.id = ? FOR UPDATE`,
+      WHERE i.id = $1 FOR UPDATE`,
       [invoiceId],
     );
-    if (!invoiceRows.length) {
-      await connection.rollback();
+    if (!invoiceResult.rows.length) {
+      await connection.query("ROLLBACK");
       connection.release();
       connection = null;
       return res.status(404).json({ success: false, message: "Invoice not found." });
     }
-    const invoice = invoiceRows[0];
+    const invoice = invoiceResult.rows[0];
     if (String(invoice.deposit_status).toLowerCase() !== "verified") {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       connection.release();
       connection = null;
       return res.status(403).json({
@@ -319,7 +319,7 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
       });
     }
     if (invoice.invoice_status === "cancelled") {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       connection.release();
       connection = null;
       return res.status(409).json({
@@ -327,16 +327,16 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
         message: "A cancelled invoice cannot receive a refundable deposit receipt.",
       });
     }
-    const [paymentRows] = await connection.query(
+    const paymentResult = await connection.query(
       `SELECT id, amount_received, payment_method, payment_date,
               payment_reference, verified_by, verified_at
        FROM deposit_payment_verifications
-       WHERE agreement_id = ? AND status = 'verified'
+      WHERE agreement_id = $1 AND status = 'verified'
        ORDER BY id DESC LIMIT 1 FOR UPDATE`,
       [invoice.agreement_id],
     );
-    if (!paymentRows.length) {
-      await connection.rollback();
+    if (!paymentResult.rows.length) {
+      await connection.query("ROLLBACK");
       connection.release();
       connection = null;
       return res.status(409).json({
@@ -345,15 +345,15 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
           "No verified payment record exists. Update the agreement's verified payment details before creating a receipt.",
       });
     }
-    const payment = paymentRows[0];
-    const [receiptRows] = await connection.query(
+    const payment = paymentResult.rows[0];
+    const receiptResult = await connection.query(
       `SELECT id, receipt_number, status
-       FROM refundable_receipts WHERE invoice_id = ? FOR UPDATE`,
+      FROM refundable_receipts WHERE invoice_id = $1 FOR UPDATE`,
       [invoiceId],
     );
-    const existing = receiptRows[0] || null;
+    const existing = receiptResult.rows[0] || null;
     if (existing?.status === "sent") {
-      await connection.commit();
+      await connection.query("COMMIT");
       connection.release();
       connection = null;
       const pdf = await getReceiptPdf(existing.id);
@@ -371,10 +371,10 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
     if (existing) {
       await connection.query(
         `UPDATE refundable_receipts
-         SET deposit_verification_id = ?, amount_received = ?, payment_method = ?,
-             payment_date = ?, payment_reference = ?, receipt_data = ?,
+         SET deposit_verification_id = $1, amount_received = $2, payment_method = $3,
+           payment_date = $4, payment_reference = $5, receipt_data = $6,
              pdf_data = NULL, status = 'draft', last_error = NULL
-         WHERE id = ?`,
+         WHERE id = $7`,
         [
           payment.id,
           payment.amount_received,
@@ -386,12 +386,13 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
         ],
       );
     } else {
-      const [inserted] = await connection.query(
+      const inserted = await connection.query(
         `INSERT INTO refundable_receipts (
           invoice_id, agreement_id, deposit_verification_id, receipt_number,
           amount_received, payment_method, payment_date, payment_reference,
           receipt_data, status, created_by_admin
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'draft', $10)
+        RETURNING id`,
         [
           invoiceId,
           invoice.agreement_id,
@@ -405,7 +406,7 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
           getAdminEmail(req),
         ],
       );
-      receiptId = inserted.insertId;
+      receiptId = inserted.rows[0].id;
       await addReceiptEvent(
         connection,
         receiptId,
@@ -423,19 +424,19 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
         "Refundable receipt preview generated.",
       );
     }
-    await connection.commit();
+    await connection.query("COMMIT");
     connection.release();
     connection = null;
 
     const pdf = await generateRefundableReceiptPDF(receiptData);
     await db.query(
-      "UPDATE refundable_receipts SET pdf_data = ? WHERE id = ?",
+      "UPDATE refundable_receipts SET pdf_data = $1 WHERE id = $2",
       [pdf, receiptId],
     );
     return sendReceiptPdf(res, pdf, receiptNumber, false);
   } catch (error) {
     if (connection) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       connection.release();
     }
     console.error("Refundable receipt preview error:", error.message);
@@ -447,8 +448,8 @@ router.post("/:invoiceId/receipt/preview", async (req, res) => {
 });
 
 const getReceiptPdf = async (receiptId) => {
-  const [rows] = await db.query(
-    "SELECT receipt_number, receipt_data, pdf_data FROM refundable_receipts WHERE id = ? LIMIT 1",
+  const { rows } = await db.query(
+    "SELECT receipt_number, receipt_data, pdf_data FROM refundable_receipts WHERE id = $1 LIMIT 1",
     [receiptId],
   );
   if (!rows.length) throw new Error("Refundable receipt not found.");
@@ -459,7 +460,7 @@ const getReceiptPdf = async (receiptId) => {
       : rows[0].receipt_data;
   const pdf = await generateRefundableReceiptPDF(receiptData);
   await db.query(
-    "UPDATE refundable_receipts SET pdf_data = ? WHERE id = ?",
+    "UPDATE refundable_receipts SET pdf_data = $1 WHERE id = $2",
     [pdf, receiptId],
   );
   return pdf;
@@ -546,10 +547,10 @@ router.post("/:invoiceId/receipt/send", async (req, res) => {
         message: "A reviewed refund policy is required before sending.",
       });
     }
-    const [invoiceRows] = await db.query(
+    const { rows: invoiceRows } = await db.query(
       `SELECT i.status AS invoice_status, i.agreement_id, a.deposit_status
        FROM invoices i JOIN agreements a ON a.id = i.agreement_id
-       WHERE i.id = ? LIMIT 1`,
+      WHERE i.id = $1 LIMIT 1`,
       [invoiceId],
     );
     if (!invoiceRows.length) {
@@ -583,14 +584,14 @@ router.post("/:invoiceId/receipt/send", async (req, res) => {
         message: "The verified payment record for this receipt is no longer active.",
       });
     }
-    const [claim] = await db.query(
+    const claim = await db.query(
       `UPDATE refundable_receipts
        SET email_lock_at = NOW()
-       WHERE id = ? AND status IN ('draft', 'failed')
-         AND (email_lock_at IS NULL OR email_lock_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE))`,
+       WHERE id = $1 AND status IN ('draft', 'failed')
+         AND (email_lock_at IS NULL OR email_lock_at < NOW() - INTERVAL '10 minutes')`,
       [row.id],
     );
-    if (!claim.affectedRows) {
+    if (!claim.rowCount) {
       return res.status(409).json({
         success: false,
         message: "This receipt is already being sent or has already been sent.",
@@ -601,14 +602,14 @@ router.post("/:invoiceId/receipt/send", async (req, res) => {
     await sendRefundableReceiptEmail(receipt, pdf);
     emailAccepted = true;
 
-    const connection = await db.getConnection();
+    const connection = await db.connect();
     try {
-      await connection.beginTransaction();
+      await connection.query("BEGIN");
       await connection.query(
         `UPDATE refundable_receipts
-         SET status = 'sent', email_sent_to = ?, email_sent_at = NOW(),
+         SET status = 'sent', email_sent_to = $1, email_sent_at = NOW(),
              email_lock_at = NULL, last_error = NULL
-         WHERE id = ?`,
+         WHERE id = $2`,
         [receipt.carrier.email, row.id],
       );
       await addReceiptEvent(
@@ -618,16 +619,16 @@ router.post("/:invoiceId/receipt/send", async (req, res) => {
         getAdminEmail(req),
         `Receipt sent after refund policy review to ${receipt.carrier.email}.`,
       );
-      await connection.commit();
+      await connection.query("COMMIT");
     } catch (error) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       if (emailAccepted) {
         try {
           await db.query(
             `UPDATE refundable_receipts
-             SET status = 'sent', email_sent_to = ?, email_sent_at = NOW(),
+             SET status = 'sent', email_sent_to = $1, email_sent_at = NOW(),
                  email_lock_at = NULL, last_error = NULL
-             WHERE id = ?`,
+             WHERE id = $2`,
             [receipt.carrier.email, row.id],
           );
         } catch (persistError) {
@@ -655,18 +656,18 @@ router.post("/:invoiceId/receipt/send", async (req, res) => {
   } catch (error) {
     console.error("Refundable receipt send error:", error.message);
     if (claimed && !emailAccepted) {
-      const [rows] = await db.query(
-        "SELECT id, receipt_number FROM refundable_receipts WHERE invoice_id = ? LIMIT 1",
+      const { rows } = await db.query(
+        "SELECT id, receipt_number FROM refundable_receipts WHERE invoice_id = $1 LIMIT 1",
         [Number(req.params.invoiceId)],
       );
       if (rows.length) {
-        const connection = await db.getConnection();
+        const connection = await db.connect();
         try {
-          await connection.beginTransaction();
+          await connection.query("BEGIN");
           await connection.query(
             `UPDATE refundable_receipts
-             SET status = 'failed', email_lock_at = NULL, last_error = ?
-             WHERE id = ? AND status <> 'sent'`,
+             SET status = 'failed', email_lock_at = NULL, last_error = $1
+             WHERE id = $2 AND status <> 'sent'`,
             [String(error.message || "Delivery failed").slice(0, 1000), rows[0].id],
           );
           await addReceiptEvent(
@@ -676,9 +677,9 @@ router.post("/:invoiceId/receipt/send", async (req, res) => {
             getAdminEmail(req),
             "Receipt email delivery failed; retry is available.",
           );
-          await connection.commit();
+          await connection.query("COMMIT");
         } catch (updateError) {
-          await connection.rollback();
+          await connection.query("ROLLBACK");
           console.error("Unable to record refundable receipt delivery failure:", updateError.message);
         } finally {
           connection.release();
@@ -706,14 +707,14 @@ router.post("/:invoiceId/receipt/resend", async (req, res) => {
       });
     }
     const receipt = parseReceipt(row).receipt_data;
-    const [claim] = await db.query(
+    const claim = await db.query(
       `UPDATE refundable_receipts
        SET email_lock_at = NOW()
-       WHERE id = ? AND status = 'sent'
-         AND (email_lock_at IS NULL OR email_lock_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE))`,
+       WHERE id = $1 AND status = 'sent'
+         AND (email_lock_at IS NULL OR email_lock_at < NOW() - INTERVAL '10 minutes')`,
       [row.id],
     );
-    if (!claim.affectedRows) {
+    if (!claim.rowCount) {
       return res.status(409).json({
         success: false,
         message: "This receipt is already being sent. Wait before trying again.",
@@ -727,10 +728,10 @@ router.post("/:invoiceId/receipt/resend", async (req, res) => {
     } catch (error) {
       await db.query(
         `UPDATE refundable_receipts
-         SET email_lock_at = NULL, last_error = ? WHERE id = ?`,
+         SET email_lock_at = NULL, last_error = $1 WHERE id = $2`,
         [String(error.message || "Delivery failed").slice(0, 1000), row.id],
       );
-      const connection = await db.getConnection();
+      const connection = await db.connect();
       try {
         await addReceiptEvent(
           connection,
@@ -744,14 +745,14 @@ router.post("/:invoiceId/receipt/resend", async (req, res) => {
       }
       throw error;
     }
-    const connection = await db.getConnection();
+    const connection = await db.connect();
     try {
-      await connection.beginTransaction();
+      await connection.query("BEGIN");
       await connection.query(
         `UPDATE refundable_receipts
-         SET email_sent_to = ?, email_sent_at = NOW(),
+         SET email_sent_to = $1, email_sent_at = NOW(),
              email_lock_at = NULL, last_error = NULL
-         WHERE id = ?`,
+         WHERE id = $2`,
         [receipt.carrier.email, row.id],
       );
       await addReceiptEvent(
@@ -761,16 +762,16 @@ router.post("/:invoiceId/receipt/resend", async (req, res) => {
         getAdminEmail(req),
         `Receipt resent to ${receipt.carrier.email}.`,
       );
-      await connection.commit();
+      await connection.query("COMMIT");
     } catch (error) {
-      await connection.rollback();
+      await connection.query("ROLLBACK");
       if (emailAccepted) {
         try {
           await db.query(
             `UPDATE refundable_receipts
-             SET email_sent_to = ?, email_sent_at = NOW(),
+             SET email_sent_to = $1, email_sent_at = NOW(),
                  email_lock_at = NULL, last_error = NULL
-             WHERE id = ?`,
+             WHERE id = $2`,
             [receipt.carrier.email, row.id],
           );
         } catch (persistError) {

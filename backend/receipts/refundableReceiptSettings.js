@@ -105,7 +105,7 @@ const normalizeSettings = (input) => ({
 const isValidEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 
 const getReceiptSettings = async () => {
-  const [rows] = await db.query(
+  const { rows } = await db.query(
     "SELECT * FROM refundable_receipt_settings WHERE id = 1 LIMIT 1",
   );
   return rows.length ? mapSettings(rows[0]) : getDefaultSettings();
@@ -122,23 +122,24 @@ const saveReceiptSettings = async (input, adminEmail) => {
        company_phone, physical_address, mailing_address, mc_number, usdot_number,
        logo_data_url, refund_policy, authorized_name, authorized_position,
        signature_data_url, updated_by
-     ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       company_name = VALUES(company_name),
-       company_brand = VALUES(company_brand),
-       company_website = VALUES(company_website),
-       company_email = VALUES(company_email),
-       company_phone = VALUES(company_phone),
-       physical_address = VALUES(physical_address),
-       mailing_address = VALUES(mailing_address),
-       mc_number = VALUES(mc_number),
-       usdot_number = VALUES(usdot_number),
-       logo_data_url = VALUES(logo_data_url),
-       refund_policy = VALUES(refund_policy),
-       authorized_name = VALUES(authorized_name),
-       authorized_position = VALUES(authorized_position),
-       signature_data_url = VALUES(signature_data_url),
-       updated_by = VALUES(updated_by)`,
+     ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+     ON CONFLICT (id) DO UPDATE SET
+       company_name = EXCLUDED.company_name,
+       company_brand = EXCLUDED.company_brand,
+       company_website = EXCLUDED.company_website,
+       company_email = EXCLUDED.company_email,
+       company_phone = EXCLUDED.company_phone,
+       physical_address = EXCLUDED.physical_address,
+       mailing_address = EXCLUDED.mailing_address,
+       mc_number = EXCLUDED.mc_number,
+       usdot_number = EXCLUDED.usdot_number,
+       logo_data_url = EXCLUDED.logo_data_url,
+       refund_policy = EXCLUDED.refund_policy,
+       authorized_name = EXCLUDED.authorized_name,
+       authorized_position = EXCLUDED.authorized_position,
+       signature_data_url = EXCLUDED.signature_data_url,
+       updated_by = EXCLUDED.updated_by,
+      updated_at = NOW()`,
     [
       settings.companyName,
       settings.companyBrand,

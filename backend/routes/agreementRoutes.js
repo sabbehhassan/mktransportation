@@ -62,7 +62,7 @@ router.post("/submit-agreement", async (req, res) => {
       });
     }
 
-    // Prepare values for MySQL
+    // Prepare agreement values for persistence.
     const agreementDate =
       formData.agreementDate &&
       /^\d{4}-\d{2}-\d{2}$/.test(formData.agreementDate)
@@ -82,7 +82,7 @@ router.post("/submit-agreement", async (req, res) => {
       trackingId = generateTrackingId();
 
       try {
-        const [result] = await db.execute(
+        const result = await db.query(
           `INSERT INTO agreements (
             tracking_id,
             agreement_type,
@@ -100,7 +100,8 @@ router.post("/submit-agreement", async (req, res) => {
             print_name,
             submission_status,
             deposit_status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          RETURNING id`,
           [
             trackingId,
             formData.agreementType || null,
@@ -121,11 +122,11 @@ router.post("/submit-agreement", async (req, res) => {
           ]
         );
 
-        insertResult = result;
+        insertResult = result.rows[0];
         agreementSaved = true;
         break;
       } catch (error) {
-        if (error.code === "ER_DUP_ENTRY" && attempts < 2) {
+        if (error.code === "23505" && attempts < 2) {
           attempts++;
           continue;
         }
@@ -157,10 +158,10 @@ router.post("/submit-agreement", async (req, res) => {
       });
       emailSent = true;
 
-      await db.execute(
+      await db.query(
         `UPDATE agreements
-         SET submission_status = ?
-         WHERE tracking_id = ?`,
+        SET submission_status = $1
+        WHERE tracking_id = $2`,
         ["submitted", trackingId]
       );
 
@@ -177,10 +178,10 @@ router.post("/submit-agreement", async (req, res) => {
       );
 
       try {
-        await db.execute(
+          await db.query(
           `UPDATE agreements
-           SET submission_status = ?
-           WHERE tracking_id = ?`,
+            SET submission_status = $1
+            WHERE tracking_id = $2`,
           ["processing_failed", trackingId]
         );
       } catch (dbError) {
@@ -205,10 +206,10 @@ router.post("/submit-agreement", async (req, res) => {
     // Keep the saved record and mark it if PDF/email processing fails
     if (agreementSaved && trackingId) {
       try {
-        await db.execute(
+          await db.query(
           `UPDATE agreements
-           SET submission_status = ?
-           WHERE tracking_id = ?`,
+            SET submission_status = $1
+            WHERE tracking_id = $2`,
           ["processing_failed", trackingId]
         );
       } catch (dbError) {
