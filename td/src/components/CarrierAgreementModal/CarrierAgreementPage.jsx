@@ -45,13 +45,17 @@ const steps = [
 export default function CarrierAgreementPage() {
   const [step, setStep] = useState(1);
   const [agreementData, setAgreementData] = useState(initialAgreementData);
+  const [submissionMessage, setSubmissionMessage] = useState("");
+  const [confirmationEmailSent, setConfirmationEmailSent] = useState(true);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [step]);
 
-  const handleSubmissionSuccess = (trackingId) => {
+  const handleSubmissionSuccess = (trackingId, response = {}) => {
     setAgreementData((previous) => ({ ...previous, trackingId }));
+    setSubmissionMessage(response.message || "");
+    setConfirmationEmailSent(response.emailSent !== false);
     setStep(7);
   };
 
@@ -143,7 +147,11 @@ export default function CarrierAgreementPage() {
           />
         )}
         {step === 7 && (
-          <AgreementSuccessStep trackingId={agreementData.trackingId} />
+          <AgreementSuccessStep
+            trackingId={agreementData.trackingId}
+            submissionMessage={submissionMessage}
+            confirmationEmailSent={confirmationEmailSent}
+          />
         )}
       </div>
     </div>

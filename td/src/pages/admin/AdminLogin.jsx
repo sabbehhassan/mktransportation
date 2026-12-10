@@ -1,7 +1,7 @@
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { API_BASE_URL } from "../../constants/api";
+import { getApiBaseUrl } from "../../constants/api";
 
 const AdminLogin = () => {
   const navigate = useNavigate();
@@ -30,7 +30,7 @@ const AdminLogin = () => {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/admin/login`, {
+      const response = await fetch(`${getApiBaseUrl()}/admin/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -1,7 +1,11 @@
 import { CheckCircle2, Mail, Headset, Home } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-export default function AgreementSuccessStep({ trackingId }) {
+export default function AgreementSuccessStep({
+  trackingId,
+  submissionMessage,
+  confirmationEmailSent = true,
+}) {
   const navigate = useNavigate();
 
   const handleContactSupport = () => {
@@ -34,8 +38,8 @@ export default function AgreementSuccessStep({ trackingId }) {
           </h1>
 
           <p className="mx-auto mt-3 max-w-lg text-sm leading-7 text-gray-600 sm:text-base">
-            Your carrier agreement has been submitted successfully. Your
-            Tracking ID has been sent to your registered email address.
+            {submissionMessage ||
+              "Your carrier agreement has been submitted successfully."}
           </p>
 
           {trackingId && (
@@ -50,22 +54,24 @@ export default function AgreementSuccessStep({ trackingId }) {
           )}
 
           {/* Email notice */}
-          <div className="mt-7 flex items-start gap-3 rounded-2xl border border-[var(--brand-gold)]/40 bg-[var(--brand-light-gray)] p-4 text-left sm:p-5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-gold)]/20 text-brand-black">
-              <Mail size={22} />
-            </div>
+          {confirmationEmailSent && (
+            <div className="mt-7 flex items-start gap-3 rounded-2xl border border-[var(--brand-gold)]/40 bg-[var(--brand-light-gray)] p-4 text-left sm:p-5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-gold)]/20 text-brand-black">
+                <Mail size={22} />
+              </div>
 
-            <div>
-              <h2 className="text-sm font-bold text-brand-black sm:text-base">
-                Check Your Email
-              </h2>
+              <div>
+                <h2 className="text-sm font-bold text-brand-black sm:text-base">
+                  Check Your Email
+                </h2>
 
-              <p className="mt-1 text-sm leading-6 text-brand-black">
-                Please check your inbox for your Tracking ID. If you cannot find
-                the email, check your Spam or Junk folder.
-              </p>
+                <p className="mt-1 text-sm leading-6 text-brand-black">
+                  Please check your inbox for your Tracking ID. If you cannot
+                  find the email, check your Spam or Junk folder.
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Action buttons */}
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">

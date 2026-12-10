@@ -2,9 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import InvoiceModal from "./InvoiceModal";
 import DepositVerificationModal from "./DepositVerificationModal";
-import { API_BASE_URL } from "../../constants/api";
-
-const API_URL = `${API_BASE_URL}/admin`;
+import { getApiBaseUrl } from "../../constants/api";
 
 const AdminDashboard = () => {
   const navigate = useNavigate();
@@ -12,6 +10,7 @@ const AdminDashboard = () => {
   const [agreements, setAgreements] = useState([]);
   const [loads, setLoads] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedData, setHasLoadedData] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [updatingId, setUpdatingId] = useState(null);
@@ -75,8 +74,8 @@ const AdminDashboard = () => {
       };
 
       const [agreementsResponse, loadsResponse] = await Promise.all([
-        fetch(`${API_URL}/agreements`, { headers }),
-        fetch(`${API_URL}/loads`, { headers }),
+        fetch(`${getApiBaseUrl()}/admin/agreements`, { headers }),
+        fetch(`${getApiBaseUrl()}/admin/loads`, { headers }),
       ]);
 
       if (
@@ -114,10 +113,13 @@ const AdminDashboard = () => {
 
       setAgreements(agreementRows);
       setLoads(loadRows);
+      setHasLoadedData(true);
     } catch (err) {
       setError(
-        err.message ||
-          "Could not connect to the backend. Check that the server is running.",
+        err instanceof TypeError
+          ? "Unable to reach the backend. Check VITE_API_URL, backend availability, and CORS configuration."
+          : err.message ||
+            "Could not connect to the backend. Check that the server is running.",
       );
     } finally {
       setLoading(false);
@@ -167,7 +169,7 @@ const AdminDashboard = () => {
 
     try {
       const response = await fetch(
-        `${API_URL}/agreements/${agreementId}/deposit-status`,
+        `${getApiBaseUrl()}/admin/agreements/${agreementId}/deposit-status`,
         {
           method: "PATCH",
           headers: {
@@ -375,7 +377,7 @@ const AdminDashboard = () => {
         ),
       };
 
-      const response = await fetch(`${API_URL}/loads`, {
+      const response = await fetch(`${getApiBaseUrl()}/admin/loads`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -620,6 +622,7 @@ const AdminDashboard = () => {
             <p className="mt-1">{error}</p>
             <button
               onClick={fetchDashboardData}
+              disabled={loading}
               className="mt-3 rounded-md bg-red-500/20 px-3 py-2 font-medium hover:bg-red-500/30"
             >
               Try Again
@@ -639,7 +642,7 @@ const AdminDashboard = () => {
                     {stat.label}
                   </p>
                   <p className="mt-3 text-4xl font-bold">
-                    {loading ? "—" : stat.value}
+                    {loading || (error && !hasLoadedData) ? "—" : stat.value}
                   </p>
                   <p className="mt-2 text-xs text-[var(--brand-gray)]">
                     {stat.description}
@@ -686,7 +689,9 @@ const AdminDashboard = () => {
             </div>
           ) : filteredAgreements.length === 0 ? (
             <div className="px-6 py-12 text-center text-[var(--brand-gray)]">
-              {agreements.length === 0
+              {error && !hasLoadedData
+                ? "Unable to load agreements. Please try again."
+                : agreements.length === 0
                 ? "No agreements found."
                 : "No agreements match your search."}
             </div>

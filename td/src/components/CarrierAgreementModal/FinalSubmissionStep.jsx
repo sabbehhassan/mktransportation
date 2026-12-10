@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,7 +17,7 @@ import {
   Landmark,
   FileText,
 } from "lucide-react";
-import { API_BASE_URL } from "../../constants/api";
+import { getApiBaseUrl } from "../../constants/api";
 
 export default function FinalSubmissionStep({
   setStep,
@@ -28,6 +28,7 @@ export default function FinalSubmissionStep({
   const [errors, setErrors] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const submissionInProgress = useRef(false);
 
   const getLocalDate = () => {
     const date = new Date();
@@ -127,7 +128,7 @@ export default function FinalSubmissionStep({
   };
 
   const handleSubmit = async () => {
-    if (isLoading) return;
+    if (submissionInProgress.current) return;
 
     setSubmitError("");
 
@@ -142,6 +143,7 @@ export default function FinalSubmissionStep({
       return;
     }
 
+    submissionInProgress.current = true;
     setIsLoading(true);
 
     const finalData = {
@@ -160,10 +162,8 @@ export default function FinalSubmissionStep({
     }
 
     try {
-      console.log("Submitting carrier agreement to:", API_BASE_URL);
-
       const response = await fetch(
-        `${API_BASE_URL}/agreement/submit-agreement`,
+        `${getApiBaseUrl()}/agreement/submit-agreement`,
         {
           method: "POST",
           headers: {
@@ -173,9 +173,14 @@ export default function FinalSubmissionStep({
         },
       );
 
-      const data = await response.json();
-
-      console.log("AGREEMENT API RESPONSE:", data);
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error(
+          "The backend returned an invalid response. Verify VITE_API_URL and the backend deployment.",
+        );
+      }
 
       if (!response.ok || data.success !== true) {
         throw new Error(
@@ -204,26 +209,20 @@ export default function FinalSubmissionStep({
         trackingId: receivedTrackingId,
       }));
 
-      console.log("AGREEMENT SUBMITTED SUCCESSFULLY:", receivedTrackingId);
-
       if (typeof onSubmissionSuccess === "function") {
-        onSubmissionSuccess(receivedTrackingId);
+        onSubmissionSuccess(receivedTrackingId, data);
       } else {
-        // Fallback: open the success screen even if the callback is missing.
-        console.warn(
-          "onSubmissionSuccess callback is missing. Using setStep(7) fallback.",
-        );
-
         setStep(7);
       }
     } catch (error) {
-      console.error("AGREEMENT SUBMISSION ERROR:", error);
-
       setSubmitError(
-        error.message ||
-          "Something went wrong. Please check your connection and try again.",
+        error instanceof TypeError
+          ? "Unable to reach the backend. Check VITE_API_URL, backend availability, and CORS configuration."
+          : error.message ||
+            "Something went wrong. Please check your connection and try again.",
       );
     } finally {
+      submissionInProgress.current = false;
       setIsLoading(false);
     }
   };

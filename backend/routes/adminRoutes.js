@@ -157,7 +157,7 @@ router.get("/agreements", require("../middleware/adminAuth"), async (req, res) =
       agreements: rows
     });
   } catch (error) {
-    console.error("Admin agreements fetch error:", error.message);
+    console.error("Admin agreements fetch error:", error.code || error.name);
 
     return res.status(500).json({
       success: false,
@@ -413,7 +413,7 @@ router.get(
         loads: rows,
       });
     } catch (error) {
-      console.error("Admin loads fetch error:", error.message);
+      console.error("Admin loads fetch error:", error.code || error.name);
 
       return res.status(500).json({
         success: false,

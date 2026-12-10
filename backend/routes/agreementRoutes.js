@@ -22,15 +22,19 @@ router.post("/submit-agreement", async (req, res) => {
   let agreementSaved = false;
 
   try {
-    const formData = req.body;
+    const formData =
+      req.body && typeof req.body === "object" && !Array.isArray(req.body)
+        ? req.body
+        : {};
 
     console.log("AGREEMENT SUBMISSION RECEIVED");
 
     // Validate required fields
+    const email =
+      typeof formData.email === "string" ? formData.email.trim() : "";
     if (
-      !formData.email ||
-      typeof formData.email !== "string" ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)
+      !email ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     ) {
       return res.status(400).json({
         success: false,
@@ -39,7 +43,6 @@ router.post("/submit-agreement", async (req, res) => {
     }
 
     if (
-      !formData.carrierName ||
       typeof formData.carrierName !== "string" ||
       !formData.carrierName.trim()
     ) {
@@ -49,7 +52,10 @@ router.post("/submit-agreement", async (req, res) => {
       });
     }
 
-    if (!formData.paymentMethod) {
+    if (
+      typeof formData.paymentMethod !== "string" ||
+      !formData.paymentMethod.trim()
+    ) {
       return res.status(400).json({
         success: false,
         message: "Payment method is required.",
@@ -105,7 +111,7 @@ router.post("/submit-agreement", async (req, res) => {
             formData.mcDot || null,
             formData.phone || null,
             formData.carrierType || null,
-            formData.email.trim(),
+            email,
             selectedServices,
             formData.paymentMethod,
             formData.paymentTermsMethod || null,
@@ -134,41 +140,67 @@ router.post("/submit-agreement", async (req, res) => {
 
     console.log("AGREEMENT SAVED. TRACKING ID:", trackingId);
 
-    // Generate agreement PDF
-    pdfPath = await generateAgreementPDF({
-      ...formData,
-      trackingId,
-    });
+    let emailSent = false;
+    try {
+      pdfPath = await generateAgreementPDF({
+        ...formData,
+        trackingId,
+      });
 
-    if (!pdfPath || !fs.existsSync(pdfPath)) {
-      throw new Error("Agreement PDF could not be generated.");
+      if (!pdfPath || !fs.existsSync(pdfPath)) {
+        throw new Error("Agreement PDF could not be generated.");
+      }
+
+      await sendAgreementEmail(email, pdfPath, {
+        ...formData,
+        trackingId,
+      });
+      emailSent = true;
+
+      await db.execute(
+        `UPDATE agreements
+         SET submission_status = ?
+         WHERE tracking_id = ?`,
+        ["submitted", trackingId]
+      );
+
+      return res.status(201).json({
+        success: true,
+        message: "Agreement submitted successfully.",
+        trackingId,
+        emailSent,
+      });
+    } catch (error) {
+      console.error(
+        "AGREEMENT FOLLOW-UP PROCESSING ERROR:",
+        error.code || error.name,
+      );
+
+      try {
+        await db.execute(
+          `UPDATE agreements
+           SET submission_status = ?
+           WHERE tracking_id = ?`,
+          ["processing_failed", trackingId]
+        );
+      } catch (dbError) {
+        console.error(
+          "DATABASE STATUS UPDATE ERROR:",
+          dbError.code || dbError.name,
+        );
+      }
+
+      return res.status(201).json({
+        success: true,
+        message: emailSent
+          ? "Agreement saved and confirmation email sent, but its final processing status could not be updated. Please keep your Tracking ID."
+          : "Agreement saved successfully, but the confirmation email could not be sent. Please keep your Tracking ID and contact support if needed.",
+        trackingId,
+        emailSent,
+      });
     }
-
-    console.log("PDF GENERATED SUCCESSFULLY");
-
-    // Send agreement email with PDF attachment
-    await sendAgreementEmail(formData.email.trim(), pdfPath, {
-      ...formData,
-      trackingId,
-    });
-
-    console.log("AGREEMENT EMAIL SENT SUCCESSFULLY");
-
-    // Update database status after successful email
-    await db.execute(
-      `UPDATE agreements
-       SET submission_status = ?
-       WHERE tracking_id = ?`,
-      ["submitted", trackingId]
-    );
-
-    return res.status(200).json({
-      success: true,
-      message: "Agreement submitted successfully.",
-      trackingId,
-    });
   } catch (error) {
-    console.error("AGREEMENT SUBMISSION ERROR:", error.message);
+    console.error("AGREEMENT SUBMISSION ERROR:", error.code || error.name);
 
     // Keep the saved record and mark it if PDF/email processing fails
     if (agreementSaved && trackingId) {
@@ -180,13 +212,26 @@ router.post("/submit-agreement", async (req, res) => {
           ["processing_failed", trackingId]
         );
       } catch (dbError) {
-        console.error("DATABASE STATUS UPDATE ERROR:", dbError.message);
+        console.error(
+          "DATABASE STATUS UPDATE ERROR:",
+          dbError.code || dbError.name,
+        );
       }
+    }
+
+    if (agreementSaved && trackingId) {
+      return res.status(201).json({
+        success: true,
+        message:
+          "Agreement saved successfully, but follow-up processing did not complete. Please keep your Tracking ID and contact support if needed.",
+        trackingId,
+        emailSent: false,
+      });
     }
 
     return res.status(500).json({
       success: false,
-      message: "Agreement submission failed. Please try again or contact support.",
+      message: "Your agreement could not be saved. Please try again later or contact support.",
       ...(trackingId ? { trackingId } : {}),
     });
   } finally {
@@ -196,7 +241,10 @@ router.post("/submit-agreement", async (req, res) => {
         fs.unlinkSync(pdfPath);
         console.log("TEMPORARY PDF DELETED");
       } catch (cleanupError) {
-        console.error("PDF CLEANUP ERROR:", cleanupError.message);
+        console.error(
+          "PDF CLEANUP ERROR:",
+          cleanupError.code || cleanupError.name,
+        );
       }
     }
   }
