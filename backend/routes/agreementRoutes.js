@@ -152,29 +152,39 @@ router.post("/submit-agreement", async (req, res) => {
         throw new Error("Agreement PDF could not be generated.");
       }
 
-      await sendAgreementEmail(email, pdfPath, {
+      const delivery = await sendAgreementEmail(email, pdfPath, {
         ...formData,
         trackingId,
       });
-      emailSent = true;
+      emailSent = delivery.carrierEmailSent;
+      const companyEmailSent = delivery.companyEmailSent;
 
       await db.query(
         `UPDATE agreements
         SET submission_status = $1
         WHERE tracking_id = $2`,
-        ["submitted", trackingId]
+        [emailSent && companyEmailSent ? "submitted" : "processing_failed", trackingId]
       );
 
       return res.status(201).json({
         success: true,
-        message: "Agreement submitted successfully.",
+        message:
+          emailSent && companyEmailSent
+            ? "Agreement submitted successfully."
+            : emailSent
+              ? "Agreement submitted and confirmation sent to you, but the company notification could not be delivered."
+              : companyEmailSent
+                ? "Agreement submitted and sent to the company, but your confirmation email could not be delivered."
+                : "Agreement submitted, but neither confirmation email could be delivered.",
         trackingId,
         emailSent,
+        companyEmailSent,
       });
     } catch (error) {
       console.error(
         "AGREEMENT FOLLOW-UP PROCESSING ERROR:",
         error.code || error.name,
+        error.message,
       );
 
       try {
@@ -201,7 +211,11 @@ router.post("/submit-agreement", async (req, res) => {
       });
     }
   } catch (error) {
-    console.error("AGREEMENT SUBMISSION ERROR:", error.code || error.name);
+    console.error(
+      "AGREEMENT SUBMISSION ERROR:",
+      error.code || error.name,
+      error.message,
+    );
 
     // Keep the saved record and mark it if PDF/email processing fails
     if (agreementSaved && trackingId) {

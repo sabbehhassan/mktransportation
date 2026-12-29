@@ -261,15 +261,35 @@ async function sendAgreementEmail(userEmail, pdfPath, formData) {
     ],
   };
 
-  // Verify SMTP connection before sending the carrier confirmation and company notification.
-  await transporter.verify();
-  const companyInfo = await transporter.sendMail(companyNotification);
-  const carrierInfo = await transporter.sendMail(mailOptions);
+  // Attempt both deliveries independently so a rejection for one recipient
+  // does not prevent the other recipient from receiving the agreement.
+  const results = await Promise.allSettled([
+    transporter.sendMail(companyNotification),
+    transporter.sendMail(mailOptions),
+  ]);
 
-  for (const [label, info, recipient] of [
-    ["company notification", companyInfo, company.email],
-    ["carrier confirmation", carrierInfo, userEmail],
-  ]) {
+  const deliveries = [
+    ["company notification", results[0], company.email],
+    ["carrier confirmation", results[1], userEmail],
+  ];
+  const deliveryStatus = {
+    companyEmailSent: false,
+    carrierEmailSent: false,
+  };
+
+  for (const [label, result, recipient] of deliveries) {
+    if (result.status === "rejected") {
+      const error = result.reason;
+      console.error("AGREEMENT EMAIL DELIVERY ERROR:", {
+        type: label,
+        to: recipient,
+        code: error?.code || error?.name || "UnknownError",
+        message: error?.message || "Email delivery failed.",
+      });
+      continue;
+    }
+
+    const info = result.value;
     const acceptedRecipients = Array.isArray(info.accepted)
       ? info.accepted.map((address) => String(address).trim().toLowerCase())
       : [];
@@ -282,11 +302,13 @@ async function sendAgreementEmail(userEmail, pdfPath, formData) {
       messageId: info.messageId || "",
     });
     if (!acceptedRecipients.includes(recipient.trim().toLowerCase())) {
-      throw new Error(`The mail server did not accept the ${label} recipient.`);
+      continue;
     }
+    if (label === "company notification") deliveryStatus.companyEmailSent = true;
+    if (label === "carrier confirmation") deliveryStatus.carrierEmailSent = true;
   }
 
-  return { companyInfo, carrierInfo };
+  return deliveryStatus;
 }
 
 module.exports = sendAgreementEmail;
